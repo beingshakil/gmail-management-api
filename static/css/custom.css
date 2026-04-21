@@ -1,0 +1,30 @@
+/* Small niceties Tailwind doesn't cover out of the box. */
+
+th[data-sort] {
+  user-select: none;
+  white-space: nowrap;
+}
+th[data-sort]:hover {
+  background-color: #f1f5f9;
+}
+th[data-sort].sort-asc::after { content: " ▲"; font-size: 10px; color: #64748b; }
+th[data-sort].sort-desc::after { content: " ▼"; font-size: 10px; color: #64748b; }
+
+#activity-log li {
+  padding: 0.5rem 1rem;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.status-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.status-pill.replied { background: #dbeafe; color: #1d4ed8; }
+.status-pill.new     { background: #dcfce7; color: #166534; }
+.status-pill.failed  { background: #fee2e2; color: #b91c1c; }
