@@ -17,6 +17,16 @@
   const uiSubject    = document.getElementById('ui-subject');
   const uiBodyEl     = document.getElementById('ui-body');
 
+  const recipWrap    = document.getElementById('ui-recipients-wrap');
+  const recipChips   = document.getElementById('ui-recipients-chips');
+  const recipCountEl = document.getElementById('ui-recipients-count');
+  const btnClearRecipients = document.getElementById('btn-clear-recipients');
+
+  // Recipients handed off from the Inbox tab live here so the existing
+  // CSV/preview flow stays untouched when users don't use this path.
+  let uiRecipients = Array.isArray(window.campaignRecipients)
+    ? [...window.campaignRecipients] : [];
+
   // ---------- rich text editor (Quill) -----------------------------------
   const quill = new Quill(uiBodyEl, {
     theme: 'snow',
@@ -328,7 +338,7 @@
       uploadStatus.textContent = `Parsed ${data.count} row(s). Showing first ${data.preview_count}.`;
       renderPreview(data.preview);
       uploadedCount = data.count;
-      runBtn.disabled = data.count === 0;
+      runBtn.disabled = data.count === 0 && !hasUiRecipients();
     } catch (err) {
       uploadStatus.textContent = `Error: ${err.message || err}`;
       previewTbody.innerHTML = `<tr><td colspan="4" class="px-4 py-10 text-center text-red-500">
@@ -345,7 +355,58 @@
     return picked ? picked.value : 'auto';
   };
 
-  const hasUiRecipients = () => false; // reserved: future UI-only recipient picker
+  const hasUiRecipients = () => uiRecipients.length > 0;
+
+  const renderRecipients = () => {
+    if (!uiRecipients.length) {
+      recipWrap.classList.add('hidden');
+      recipChips.innerHTML = '';
+      recipCountEl.textContent = '0';
+    } else {
+      recipWrap.classList.remove('hidden');
+      recipCountEl.textContent = String(uiRecipients.length);
+      recipChips.innerHTML = uiRecipients.map((e, i) => `
+        <span class="recipient-chip">
+          <span title="${escapeHtml(e)}">${escapeHtml(e)}</span>
+          <button type="button" data-idx="${i}" aria-label="Remove ${escapeHtml(e)}">×</button>
+        </span>
+      `).join('');
+    }
+    runBtn.disabled = !(uploadedCount > 0 || hasUiRecipients());
+  };
+
+  recipChips.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-idx]');
+    if (!btn) return;
+    const idx = parseInt(btn.dataset.idx, 10);
+    if (!Number.isFinite(idx)) return;
+    uiRecipients.splice(idx, 1);
+    window.campaignRecipients = uiRecipients;
+    renderRecipients();
+  });
+
+  btnClearRecipients.addEventListener('click', () => {
+    uiRecipients = [];
+    window.campaignRecipients = [];
+    renderRecipients();
+  });
+
+  window.addEventListener('campaign:recipients', (e) => {
+    const list = Array.isArray(e.detail) ? e.detail : [];
+    // De-dupe while preserving existing order (chips already shown win).
+    const existing = new Set(uiRecipients);
+    list.forEach((em) => {
+      if (em && !existing.has(em)) {
+        uiRecipients.push(em);
+        existing.add(em);
+      }
+    });
+    window.campaignRecipients = uiRecipients;
+    renderRecipients();
+  });
+
+  // If inbox.js already set recipients before this script loaded, render them.
+  renderRecipients();
 
   const modeLabel = (m) => ({
     auto:  'Auto (reply if thread exists, else new)',
@@ -357,17 +418,24 @@
     const mode = getSendMode();
     const subj = uiSubject.value.trim();
 
-    cmCount.textContent = uploadedCount ? `${uploadedCount} (from CSV/Excel)` : '0';
+    if (uploadedCount) {
+      cmCount.textContent = `${uploadedCount} (from CSV/Excel)`;
+    } else if (hasUiRecipients()) {
+      cmCount.textContent = `${uiRecipients.length} (from Inbox selection)`;
+    } else {
+      cmCount.textContent = '0';
+    }
     cmMode.textContent = modeLabel(mode);
     cmSubject.textContent = subj
       ? subj
-      : '(using per-row Subject from CSV)';
+      : (uploadedCount ? '(using per-row Subject from CSV)' : '(none)');
 
-    if (uiBody.isEmpty) {
+    if (!uiBody.isEmpty) {
+      cmBody.innerHTML = uiBody.html;
+    } else if (uploadedCount) {
       cmBody.textContent = '(using per-row Message_Body from CSV)';
     } else {
-      // Render HTML preview so formatting is visible
-      cmBody.innerHTML = uiBody.html;
+      cmBody.textContent = '(empty)';
     }
 
     modal.classList.remove('hidden');
@@ -380,9 +448,20 @@
   });
 
   runBtn.addEventListener('click', () => {
-    if (uploadedCount === 0) {
-      uploadStatus.textContent = 'Upload a CSV/Excel first.';
+    if (uploadedCount === 0 && !hasUiRecipients()) {
+      uploadStatus.textContent = 'Upload a CSV/Excel or pick recipients from the Inbox tab.';
       return;
+    }
+    if (!uploadedCount && hasUiRecipients()) {
+      const subj = uiSubject.value.trim();
+      const mode = getSendMode();
+      if (!subj && mode !== 'reply') {
+        alert('Add a Subject override — direct recipients have no CSV to fall back to.');
+        return;
+      }
+      if (uiBody.isEmpty && mode !== 'reply') {
+        if (!confirm('Body is empty. Send anyway?')) return;
+      }
     }
     openConfirm();
   });
@@ -403,6 +482,11 @@
       body: bodyHtml,
       body_format: bodyHtml ? 'html' : 'plain',
     };
+    // When no CSV is loaded, pass the chip recipients so the backend skips
+    // the CSV-rows path entirely (see routes/campaign.py::start).
+    if (!uploadedCount && hasUiRecipients()) {
+      payload.recipients = [...uiRecipients];
+    }
 
     let job;
     try {

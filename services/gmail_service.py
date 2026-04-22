@@ -126,40 +126,183 @@ class GmailService:
         }
 
     def fetch_inbox_contacts(self, max_results: int = 100) -> list[dict]:
-        """Return deduped sender contacts extracted from inbox messages."""
+        """Return deduped sender contacts extracted from inbox threads.
+
+        Each contact is the latest incoming message from that sender and
+        carries enough thread-level metadata for the UI to drive bulk
+        actions: ``thread_id``, ``message_id``, ``replied`` (we have sent
+        something in that thread), and ``labels`` (user labels attached
+        to the thread, resolved to human names).
+        """
         stubs = self.list_inbox_messages(max_results=max_results)
-        contacts: dict[str, dict] = {}
+
+        seen: set[str] = set()
+        thread_ids: list[str] = []
+        for s in stubs:
+            tid = s.get("threadId")
+            if tid and tid not in seen:
+                seen.add(tid)
+                thread_ids.append(tid)
+
+        id_to_name, user_label_ids = self._user_labels_maps()
         my_email = self.profile_email.lower()
+        contacts: dict[str, dict] = {}
 
-        for stub in stubs:
+        for tid in thread_ids:
             try:
-                meta = self.get_message_headers(stub["id"], ["From", "Date", "Subject"])
+                thread = self._retry(
+                    lambda tid=tid: self._service.users()
+                    .threads()
+                    .get(
+                        userId="me", id=tid, format="metadata",
+                        metadataHeaders=["From", "Subject", "Date", "Message-ID"],
+                    )
+                    .execute()
+                )
             except HttpError as e:
-                log.warning("Skipping message %s: %s", stub.get("id"), e)
+                log.warning("Skipping thread %s: %s", tid, e)
                 continue
 
-            from_header = meta["headers"].get("from", "")
-            name, email = parseaddr(from_header)
-            email = (email or "").strip().lower()
-            if not email or email == my_email:
+            has_sent = False
+            incoming: dict | None = None
+            thread_labels: set[str] = set()
+
+            for m in thread.get("messages", []) or []:
+                msg_labels = m.get("labelIds", []) or []
+                thread_labels.update(msg_labels)
+                headers = {
+                    h["name"].lower(): h["value"]
+                    for h in m.get("payload", {}).get("headers", [])
+                }
+                from_header = headers.get("from", "")
+                name, email = parseaddr(from_header)
+                email = (email or "").strip().lower()
+                internal_date = int(m.get("internalDate", 0))
+
+                if "SENT" in msg_labels or (email and email == my_email):
+                    has_sent = True
+                    continue
+
+                if not email:
+                    continue
+
+                if not incoming or internal_date >= incoming["_ts"]:
+                    incoming = {
+                        "name": (name or "").strip() or email.split("@")[0],
+                        "email": email,
+                        "subject": headers.get("subject", ""),
+                        "date": headers.get("date", ""),
+                        "_ts": internal_date,
+                        "message_id": m.get("id"),
+                        "thread_id": tid,
+                    }
+
+            if not incoming:
                 continue
 
-            existing = contacts.get(email)
-            if existing and existing["_ts"] >= meta["internalDate"]:
+            key = incoming["email"]
+            existing = contacts.get(key)
+            if existing and existing["_ts"] >= incoming["_ts"]:
                 continue
 
-            contacts[email] = {
-                "name": name.strip() or email.split("@")[0],
-                "email": email,
-                "subject": meta["headers"].get("subject", ""),
-                "date": meta["headers"].get("date", ""),
-                "_ts": meta["internalDate"],
-            }
+            incoming["replied"] = has_sent
+            incoming["label_ids"] = sorted(l for l in thread_labels if l in user_label_ids)
+            incoming["labels"] = [id_to_name[l] for l in incoming["label_ids"] if l in id_to_name]
+            contacts[key] = incoming
 
         sorted_contacts = sorted(contacts.values(), key=lambda c: c["_ts"], reverse=True)
         for c in sorted_contacts:
             c.pop("_ts", None)
         return sorted_contacts
+
+    # ---------------------------------------------------------------- labels
+
+    def _user_labels_maps(self) -> tuple[dict[str, str], set[str]]:
+        """Return (id→name map, set of user-created label ids)."""
+        resp = self._retry(
+            lambda: self._service.users().labels().list(userId="me").execute()
+        )
+        labels = resp.get("labels", []) or []
+        id_to_name = {l["id"]: l.get("name", l["id"]) for l in labels}
+        user_ids = {l["id"] for l in labels if l.get("type") == "user"}
+        return id_to_name, user_ids
+
+    def list_user_labels(self) -> list[dict]:
+        """List user-created labels (excluding Gmail's system labels)."""
+        resp = self._retry(
+            lambda: self._service.users().labels().list(userId="me").execute()
+        )
+        labels = resp.get("labels", []) or []
+        return sorted(
+            [
+                {"id": l["id"], "name": l.get("name", l["id"])}
+                for l in labels
+                if l.get("type") == "user"
+            ],
+            key=lambda l: l["name"].lower(),
+        )
+
+    # ------------------------------------------------------- bulk thread ops
+
+    def archive_threads(self, thread_ids: Iterable[str]) -> int:
+        """Remove the INBOX label from each thread. Returns count succeeded."""
+        ok = 0
+        for tid in thread_ids:
+            try:
+                self._retry(
+                    lambda tid=tid: self._service.users()
+                    .threads()
+                    .modify(userId="me", id=tid, body={"removeLabelIds": ["INBOX"]})
+                    .execute()
+                )
+                ok += 1
+            except HttpError as e:
+                log.warning("Archive failed for %s: %s", tid, e)
+        return ok
+
+    def trash_threads(self, thread_ids: Iterable[str]) -> int:
+        """Move each thread to Trash. Returns count succeeded."""
+        ok = 0
+        for tid in thread_ids:
+            try:
+                self._retry(
+                    lambda tid=tid: self._service.users()
+                    .threads()
+                    .trash(userId="me", id=tid)
+                    .execute()
+                )
+                ok += 1
+            except HttpError as e:
+                log.warning("Trash failed for %s: %s", tid, e)
+        return ok
+
+    def modify_thread_labels(
+        self,
+        thread_ids: Iterable[str],
+        add_label_ids: Iterable[str] | None = None,
+        remove_label_ids: Iterable[str] | None = None,
+    ) -> int:
+        """Add and/or remove labels on each thread. Returns count succeeded."""
+        body: dict = {}
+        if add_label_ids:
+            body["addLabelIds"] = list(add_label_ids)
+        if remove_label_ids:
+            body["removeLabelIds"] = list(remove_label_ids)
+        if not body:
+            return 0
+        ok = 0
+        for tid in thread_ids:
+            try:
+                self._retry(
+                    lambda tid=tid: self._service.users()
+                    .threads()
+                    .modify(userId="me", id=tid, body=body)
+                    .execute()
+                )
+                ok += 1
+            except HttpError as e:
+                log.warning("Label modify failed for %s: %s", tid, e)
+        return ok
 
     # --------------------------------------------------------- thread lookup
 

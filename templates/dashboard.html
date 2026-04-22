@@ -4,7 +4,7 @@
 <div class="min-h-screen flex flex-col">
 
   <header class="bg-white border-b border-slate-200">
-    <div class="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
+    <div class="max-w-[96rem] mx-auto px-6 py-3 flex items-center justify-between">
       <div class="flex items-center gap-3">
         <div class="w-9 h-9 rounded-xl bg-brand-500 flex items-center justify-center text-white font-bold">G</div>
         <div>
@@ -22,7 +22,7 @@
     </div>
   </header>
 
-  <main class="max-w-7xl w-full mx-auto px-6 py-8 flex-1 space-y-10">
+  <main class="max-w-[96rem] w-full mx-auto px-6 py-8 flex-1 space-y-10">
 
     <!-- Tabs -->
     <nav class="flex gap-2 border-b border-slate-200">
@@ -94,6 +94,16 @@
             </label>
 
             <label class="text-xs text-slate-600 space-y-1">
+              <span>Replied status</span>
+              <select id="filter-replied"
+                      class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
+                <option value="">All</option>
+                <option value="yes">Replied</option>
+                <option value="no">Not replied</option>
+              </select>
+            </label>
+
+            <label class="text-xs text-slate-600 space-y-1">
               <span>Date within</span>
               <select id="filter-date-within"
                       class="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500">
@@ -131,19 +141,74 @@
           </div>
         </div>
 
+        <!-- Bulk action bar: visible only when at least one row is selected -->
+        <div id="bulk-actions"
+             class="hidden border-b border-slate-200 bg-brand-50/60 px-3 py-2 flex flex-wrap items-center gap-2">
+          <span id="bulk-count" class="text-sm font-medium text-brand-700">0 selected</span>
+          <div class="flex-1"></div>
+          <button id="btn-bulk-archive" type="button"
+                  class="text-sm px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50">
+            Archive
+          </button>
+          <button id="btn-bulk-delete" type="button"
+                  class="text-sm px-3 py-1.5 rounded-lg border border-red-300 text-red-700 bg-white hover:bg-red-50">
+            Delete
+          </button>
+          <div class="relative">
+            <button id="btn-bulk-label" type="button"
+                    class="text-sm px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50">
+              Label ▾
+            </button>
+            <div id="label-popover"
+                 class="hidden absolute right-0 mt-1 w-64 bg-white border border-slate-200 rounded-lg shadow-lg z-20">
+              <div class="px-3 py-2 border-b border-slate-100 text-xs text-slate-500">
+                Apply or remove Gmail labels
+              </div>
+              <div id="label-list" class="max-h-64 overflow-auto py-1 text-sm">
+                <div class="px-3 py-2 text-slate-400">Loading labels…</div>
+              </div>
+              <div class="px-3 py-2 border-t border-slate-100 flex justify-end gap-2">
+                <button id="label-cancel" type="button"
+                        class="text-xs px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50">
+                  Cancel
+                </button>
+                <button id="label-apply" type="button"
+                        class="text-xs px-2.5 py-1 rounded-lg bg-brand-500 text-white hover:bg-brand-600">
+                  Apply
+                </button>
+              </div>
+            </div>
+          </div>
+          <button id="btn-bulk-compose" type="button"
+                  class="text-sm px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-medium">
+            Send template →
+          </button>
+          <button id="btn-bulk-clear" type="button"
+                  class="text-sm px-2 py-1.5 text-slate-500 hover:text-slate-700">
+            Clear
+          </button>
+        </div>
+
         <div class="overflow-x-auto">
           <table class="w-full text-sm">
             <thead class="bg-slate-50 text-slate-600 text-left">
               <tr>
+                <th class="px-3 py-2 w-10">
+                  <input id="select-all" type="checkbox"
+                         class="w-4 h-4 rounded border-slate-300 text-brand-500 focus:ring-brand-500"
+                         title="Select all on this page"/>
+                </th>
                 <th class="px-4 py-2 w-12 text-slate-500">#</th>
                 <th class="px-4 py-2 cursor-pointer" data-sort="name">Name</th>
                 <th class="px-4 py-2 cursor-pointer" data-sort="email">Email</th>
                 <th class="px-4 py-2 cursor-pointer" data-sort="subject">Latest subject</th>
+                <th class="px-4 py-2">Labels</th>
+                <th class="px-4 py-2 cursor-pointer" data-sort="replied">Replied</th>
                 <th class="px-4 py-2 cursor-pointer" data-sort="date">Date</th>
               </tr>
             </thead>
             <tbody id="inbox-tbody" class="divide-y divide-slate-100">
-              <tr><td colspan="5" class="px-4 py-10 text-center text-slate-400">
+              <tr><td colspan="8" class="px-4 py-10 text-center text-slate-400">
                 Click "Sync inbox" to load your recent senders.
               </td></tr>
             </tbody>
@@ -215,6 +280,19 @@
             <p class="text-sm text-slate-500">
               Override Subject/Body for all rows, pick a template, and choose how to send.
             </p>
+          </div>
+
+          <!-- Recipients forwarded from the Inbox tab (no CSV needed) -->
+          <div id="ui-recipients-wrap" class="hidden text-xs text-slate-600 space-y-1">
+            <div class="flex items-center justify-between">
+              <span><span id="ui-recipients-count">0</span> recipients from Inbox</span>
+              <button type="button" id="btn-clear-recipients"
+                      class="text-xs text-slate-500 hover:text-red-600">
+                Clear
+              </button>
+            </div>
+            <div id="ui-recipients-chips"
+                 class="max-h-24 overflow-y-auto flex flex-wrap gap-1 p-2 rounded-lg border border-slate-200 bg-slate-50"></div>
           </div>
 
           <div class="text-xs text-slate-600 space-y-1">

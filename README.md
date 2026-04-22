@@ -113,6 +113,35 @@ http://127.0.0.1:5000 open করুন, Google দিয়ে sign in কর�
 - `access_denied` / consent loop: app যখন consent screen এ "Testing" mode এ আছে তখন আপনার account একটি allowed test user হতে হবে।
 - `insufficientPermissions`: নিশ্চিত করুন Gmail API enabled এবং token আসলে `https://mail.google.com/` scope পেয়েছে (scopes পরিবর্তন করলে revoke + re-consent করুন)।
 
+## Gmail API Permission Fix (Step-by-Step)
+
+যদি আপনি `insufficientPermissions` বা Gmail access সংক্রান্ত error পান, নিচের steps follow করুন:
+
+### Step 1: Gmail API Enable করুন
+
+`https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=hr-dashboard-484008`
+
+- এই লিংকে গিয়ে **Enable**-এ ক্লিক করুন এবং ১০ সেকেন্ড পর পেজটি রিফ্রেশ করুন।
+
+### Step 2: Scope Add করুন
+
+- পেজের নিচে **Manually add scopes** সেকশনে গিয়ে `https://mail.google.com/` পেস্ট করুন।
+- **Add to table**-এ ক্লিক করে একদম নিচে **Update / Save** করুন।
+
+### Step 3: Session ক্লিয়ার ও Login
+
+- পুরনো ডেটা মুছতে `flask_session/` ক্লিয়ার করুন এবং Flask রিস্টার্ট দিন।
+- আবার লগ-ইন করুন এবং consent screen-এ Gmail permission চেকবক্সটিতে টিক দিন।
+
+### Step 4: Test User যুক্ত করুন
+
+- বাম দিকের সাইডবার থেকে **Audience**-এ যান।
+- **Test users** সেকশনে **+ Add users**-এ ক্লিক করে `{email}` লিখে **Save** করুন।
+- নিশ্চিত করুন পেজের উপরে **Publishing status** যেন **Testing** থাকে।
+
+**Direct Audience Link:**
+`https://console.cloud.google.com/auth/audience?project=hr-dashboard-484008`
+
 ## Production এ Running
 
 এই app টি personal / internal use এর জন্য ঠিক আছে। একটি hardened deployment এর জন্য আপনি চাইবেন:
